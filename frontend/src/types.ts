@@ -28,8 +28,8 @@ export interface Profile {
 }
 
 export interface StageEntry {
-  stage: 'OBSERVE' | 'UNDERSTAND' | 'PLAN' | 'VALIDATE' | 'EXECUTE' | 'VERIFY' | 'REMEMBER';
-  status: 'done' | 'running' | 'failed' | 'pending';
+  stage: 'OBSERVE' | 'ANALYZE' | 'PLAN' | 'VALIDATE' | 'EXECUTE' | 'VERIFY' | 'REMEMBER';
+  status: 'done' | 'running' | 'failed' | 'pending' | 'waiting_approval' | 'blocked';
   summary: string;
   ts: string;
   duration_ms: number;
@@ -45,11 +45,15 @@ export interface Decision {
   checks: Array<{ check: string; ok: boolean | null; why: string }>;
   missing_skills: string[];
   missing_requirements: string[];
+  missing_profile_fields?: string[];
   recommendations: string[];
 }
 
 export interface WorkflowState {
   filename?: string;
+  doc_id?: string;
+  uploaded_at?: string;
+  text?: string;
   category?: string;
   stages?: StageEntry[];
   reasoning?: string[];

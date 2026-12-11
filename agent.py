@@ -22,7 +22,7 @@ from tools import TOOLS, val
 
 logger = logging.getLogger("campusflow.agent")
 
-STAGE_NAMES = ["OBSERVE", "UNDERSTAND", "PLAN", "VALIDATE", "EXECUTE", "VERIFY", "REMEMBER"]
+STAGE_NAMES = ["OBSERVE", "ANALYZE", "PLAN", "VALIDATE", "EXECUTE", "VERIFY", "REMEMBER"]
 
 
 def shield(text: str) -> tuple[str, list[dict[str, str]]]:
@@ -30,10 +30,12 @@ def shield(text: str) -> tuple[str, list[dict[str, str]]]:
 
 
 def parse_date(s: str | None) -> str | None:
-    s = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", (s or "").strip())
+    cleaned = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", (s or "").strip())
+    # Strip trailing time/timezone like ", 5:00 PM IST"
+    cleaned = re.split(r",\s*\d{1,2}:\d{2}", cleaned)[0].strip()
     for f in ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%d/%m/%Y", "%d-%m-%Y"):
         try:
-            return datetime.strptime(s, f).date().isoformat()
+            return datetime.strptime(cleaned, f).date().isoformat()
         except ValueError:
             pass
     return None
@@ -76,11 +78,16 @@ def save(wf: str, **kw: Any) -> None:
 def create(user: str, text: str, filename: str = "notice", doc_id: str | None = None) -> str:
     SafetyCheckpoint.validate_user(user)
     wf = uuid.uuid4().hex[:10]
+    ts = now()
     initial_state = {
         "text": text,
         "filename": filename,
         "doc_id": doc_id,
-        "stages": [],
+        "uploaded_at": ts,
+        "stages": [
+            {"stage": name, "status": "pending", "summary": "Pending", "ts": "", "duration_ms": 0}
+            for name in STAGE_NAMES
+        ],
         "reasoning": [],
     }
     q(
@@ -90,9 +97,9 @@ def create(user: str, text: str, filename: str = "notice", doc_id: str | None = 
         "queued",
         0,
         json.dumps(initial_state),
-        now(),
+        ts,
     )
-    log(user, wf, "runner", "create", "ok", {"filename": filename})
+    log(user, wf, "runner", "create", "ok", {"filename": filename, "doc_id": doc_id})
     return wf
 
 
@@ -150,6 +157,49 @@ def cancel(wf: str, user: str) -> bool:
     return True
 
 
+def reevaluate(wf: str, user: str) -> dict[str, Any] | None:
+    """Re-evaluate eligibility against latest saved profile without re-uploading the document."""
+    w = get(wf, user)
+    if not w or not w["state"].get("notice"):
+        return None
+    s = w["state"]
+    row = q("SELECT data FROM profiles WHERE user=?", user)
+    s["profile"] = json.loads(row[0]["data"]) if row else {}
+    s["memory_prefs"], s["feedback_history"] = MemoryAgent.load_context(user)
+    s["decision"] = EligibilityAgent.evaluate(s["notice"], s["profile"], s.get("text", ""), s.get("memory_prefs"))
+    PlanningAgent.build_plan(s)
+    _sync_tasks_table(user, wf, s["tasks"], s.get("deadline") or "")
+    for t in s["tasks"]:
+        res = ExecutionAgent.execute(user, wf, t["tool"], s, TOOLS)
+        t.update(status="done", result=res)
+    _sync_tasks_table(user, wf, s["tasks"], s.get("deadline") or "")
+    _record_stage(s, "PLAN", "done", f"Re-evaluated eligibility: {s['decision']['verdict']} (route={s['route']}).")
+
+    if "email" in s and s["route"] in ("apply", "verify"):
+        q(
+            """INSERT OR REPLACE INTO approvals(id,user,wf,action_name,requesting_agent,reason,risk_level,payload,status,created)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            wf, user, wf, "send_email", ExecutionAgent.name,
+            f"Send application/inquiry email to {s['email']['to']}", "high",
+            json.dumps(s["email"]), "pending", now(),
+        )
+        _record_stage(s, "EXECUTE", "waiting_approval", "Local artifacts updated; send_email awaiting human approval.")
+        _record_stage(s, "VERIFY", "pending", "Waiting for approval before final verification")
+        _record_stage(s, "REMEMBER", "pending", "Waiting for completion")
+        save(wf, status="waiting_approval", state=json.dumps(s))
+    else:
+        s.pop("email", None)
+        _record_stage(s, "EXECUTE", "done", "Re-evaluated and executed permitted tools.")
+        verified = VerificationAgent.verify_artifacts(user, wf, s)
+        _record_stage(s, "VERIFY", "done", f"Verified {len(verified)} artifact(s).")
+        MemoryAgent.remember_outcome(user, wf, s)
+        _record_stage(s, "REMEMBER", "done", "Updated persistent memory.")
+        save(wf, status="completed", state=json.dumps(s))
+
+    log(user, wf, EligibilityAgent.name, "reevaluate", "ok", {"verdict": s["decision"]["verdict"], "route": s["route"]})
+    return get(wf, user)
+
+
 def run(wf: str, user: str, limit: int = 100) -> None:
     if not q(
         "UPDATE workflows SET status='running', pause=0 WHERE id=? AND user=? AND status IN ('queued','paused','interrupted','failed')",
@@ -192,7 +242,7 @@ def run(wf: str, user: str, limit: int = 100) -> None:
                         agent, tool, out = "shield", "observe", s["doc_stats"]
 
                     elif step == 1:
-                        # STAGE 1: UNDERSTAND (DocumentIntelligenceAgent + MemoryAgent)
+                        # STAGE 1: ANALYZE
                         s["category"] = DocumentIntelligenceAgent.classify(s["text"])
                         s["notice"] = DocumentIntelligenceAgent.extract(s["text"])
                         s["conflicts"] = s["notice"].get("_conflicts", {}).get("value", [])
@@ -217,12 +267,12 @@ def run(wf: str, user: str, limit: int = 100) -> None:
                             f"Classified as {s['category']}; extracted {val(s['notice'], 'company')} ({val(s['notice'], 'role')}); "
                             f"{len(s['missing_fields'])} unknown(s), {len(s['conflicts'])} conflict(s)."
                         )
-                        _record_stage(s, "UNDERSTAND", "done", summary, int((time.monotonic() - t_start) * 1000))
+                        _record_stage(s, "ANALYZE", "done", summary, int((time.monotonic() - t_start) * 1000))
                         s.setdefault("reasoning", []).append(summary)
                         agent, tool, out = DocumentIntelligenceAgent.name, "extract", s["notice"]
 
                     elif step == 2:
-                        # STAGE 2: PLAN (EligibilityAgent + PlanningAgent)
+                        # STAGE 2: PLAN
                         s["decision"] = EligibilityAgent.evaluate(s["notice"], s["profile"], s["text"], s.get("memory_prefs"))
                         key = (val(s["notice"], "company"), val(s["notice"], "role"))
                         old = [
@@ -248,7 +298,7 @@ def run(wf: str, user: str, limit: int = 100) -> None:
                         agent, tool, out = PlanningAgent.name, "plan", {"route": s["route"], "priority": s["priority"], "tasks": s["tasks"]}
 
                     elif step == 3:
-                        # STAGE 3: VALIDATE (SafetyCheckpoint)
+                        # STAGE 3: VALIDATE
                         SafetyCheckpoint.validate_user(user)
                         SafetyCheckpoint.validate_workspace_path(user, wf)
                         for planned in s.get("tasks", []):
@@ -259,25 +309,43 @@ def run(wf: str, user: str, limit: int = 100) -> None:
                         agent, tool, out = "safety", "validate_plan", {"validated_tools": [t["tool"] for t in s.get("tasks", [])]}
 
                     else:
-                        # STAGE 4: EXECUTE -> STAGE 5: VERIFY -> STAGE 6: REMEMBER
+                        # STAGE 4: EXECUTE
                         task = next((t for t in s.get("tasks", []) if t["status"] != "done"), None)
                         if not task:
-                            verified = VerificationAgent.verify_artifacts(user, wf, s)
-                            _record_stage(
-                                s,
-                                "VERIFY",
-                                "done",
-                                f"VerificationAgent verified {len(verified)} artifact(s) and SQLite state.",
-                                int((time.monotonic() - t_start) * 1000),
-                            )
-                            MemoryAgent.remember_outcome(user, wf, s)
-                            _record_stage(
-                                s,
-                                "REMEMBER",
-                                "done",
-                                "MemoryAgent persisted workflow outcome and context.",
-                                int((time.monotonic() - t_start) * 1000),
-                            )
+                            if "email" in s:
+                                _record_stage(
+                                    s,
+                                    "EXECUTE",
+                                    "waiting_approval",
+                                    f"Prepared draft for {s['email']['to']}; external send_email paused for human approval.",
+                                    int((time.monotonic() - t_start) * 1000),
+                                )
+                                _record_stage(s, "VERIFY", "pending", "Waiting for approval decision before final verification.")
+                                _record_stage(s, "REMEMBER", "pending", "Waiting for workflow completion.")
+                            else:
+                                _record_stage(
+                                    s,
+                                    "EXECUTE",
+                                    "done",
+                                    "All permitted tools executed.",
+                                    int((time.monotonic() - t_start) * 1000),
+                                )
+                                verified = VerificationAgent.verify_artifacts(user, wf, s)
+                                _record_stage(
+                                    s,
+                                    "VERIFY",
+                                    "done",
+                                    f"VerificationAgent verified {len(verified)} artifact(s) and SQLite state.",
+                                    int((time.monotonic() - t_start) * 1000),
+                                )
+                                MemoryAgent.remember_outcome(user, wf, s)
+                                _record_stage(
+                                    s,
+                                    "REMEMBER",
+                                    "done",
+                                    "MemoryAgent persisted workflow outcome and context.",
+                                    int((time.monotonic() - t_start) * 1000),
+                                )
                             finished = True
                             break
 
@@ -287,7 +355,7 @@ def run(wf: str, user: str, limit: int = 100) -> None:
                         _record_stage(
                             s,
                             "EXECUTE",
-                            "done" if all(t["status"] == "done" for t in s["tasks"]) else "running",
+                            "running",
                             f"Executed {task['tool']} -> {result}",
                             int((time.monotonic() - t_start) * 1000),
                         )
@@ -347,15 +415,31 @@ def decide(aid: str, user: str, approve: bool) -> bool:
     ):
         return False
     wf = r[0]["wf"]
+    w = get(wf, user)
+    s = w["state"] if w else {}
+
     if approve:
         d = json.loads(r[0]["payload"])
         m = EmailMessage()
         m["To"], m["Subject"] = d["to"], d["subject"]
         m.set_content(d["body"])
-        (folder(user, wf) / "outbox.eml").write_bytes(bytes(m))
+        outbox_path = folder(user, wf) / "outbox.eml"
+        outbox_path.write_bytes(bytes(m))
         q("UPDATE applications SET status='Applied', progress=100, updated=? WHERE wf=? AND user=?", now(), wf, user)
+        _record_stage(s, "EXECUTE", "done", f"Approved and wrote outbox.eml for {d['to']}.")
+        verified = VerificationAgent.verify_artifacts(user, wf, s)
+        if outbox_path.exists():
+            verified.append("outbox.eml")
+        _record_stage(s, "VERIFY", "done", f"Verified {len(verified)} artifact(s) including outbox.eml.")
     else:
         q("UPDATE applications SET status='Rejected', updated=? WHERE wf=? AND user=?", now(), wf, user)
+        _record_stage(s, "EXECUTE", "blocked", "External send_email action rejected by human reviewer.")
+        verified = VerificationAgent.verify_artifacts(user, wf, s)
+        _record_stage(s, "VERIFY", "done", f"Verified {len(verified)} non-email artifact(s); email not sent.")
+
+    if s.get("notice"):
+        MemoryAgent.remember_outcome(user, wf, s)
+    _record_stage(s, "REMEMBER", "done", "MemoryAgent persisted final workflow outcome.")
 
     log(
         user,
@@ -365,5 +449,5 @@ def decide(aid: str, user: str, approve: bool) -> bool:
         "approved" if approve else "rejected",
         "Saved to local outbox; not transmitted" if approve else "Rejected by user",
     )
-    save(wf, status="completed")
+    save(wf, status="completed", state=json.dumps(s))
     return True

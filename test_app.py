@@ -89,7 +89,7 @@ def test_seven_stage_loop_and_db_records():
     a.run(wf, "u6")
     w = a.get(wf, "u6")
     stage_names = [s["stage"] for s in w["state"]["stages"]]
-    assert stage_names == ["OBSERVE", "UNDERSTAND", "PLAN", "VALIDATE", "EXECUTE", "VERIFY", "REMEMBER"]
+    assert stage_names == ["OBSERVE", "ANALYZE", "PLAN", "VALIDATE", "EXECUTE", "VERIFY", "REMEMBER"]
     apps = c.get("/api/applications", headers={"x-user": "u6"}).json()
     assert len(apps) >= 1 and apps[0]["company"] == "Nimbus Labs"
     tasks = c.get(f"/api/tasks?wf={wf}", headers={"x-user": "u6"}).json()

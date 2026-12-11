@@ -440,6 +440,15 @@ def workflow_replay(wf: str, u: str = Depends(who)):
     return {"workflow": w, "events": events}
 
 
+@app.post("/api/workflows/{wf}/reevaluate")
+def reevaluate_workflow(wf: str, u: str = Depends(who)):
+    need(wf, u)
+    updated = a.reevaluate(wf, u)
+    if not updated:
+        raise HTTPException(409, "Workflow cannot be re-evaluated before extraction completes")
+    return updated
+
+
 @app.post("/api/workflows/{wf}/{action}")
 def control(wf: str, action: str, bg: BackgroundTasks, u: str = Depends(who)):
     w = need(wf, u)
