@@ -5,6 +5,8 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
+from database.models import get_engine
+
 logger = logging.getLogger("campusflow.db")
 
 WS = Path(os.getenv("CF_WORKSPACE", "workspace")).resolve()
@@ -17,88 +19,9 @@ def get_ws() -> Path:
 def db() -> sqlite3.Connection:
     ws = get_ws()
     ws.mkdir(parents=True, exist_ok=True)
+    get_engine()
     conn = sqlite3.connect(ws / "campusflow.db", timeout=15)
     conn.row_factory = sqlite3.Row
-    conn.executescript("""
-    PRAGMA journal_mode=WAL;
-    CREATE TABLE IF NOT EXISTS profiles(
-        user TEXT PRIMARY KEY,
-        data TEXT
-    );
-    CREATE TABLE IF NOT EXISTS workflows(
-        id TEXT PRIMARY KEY,
-        user TEXT,
-        status TEXT,
-        step INT,
-        state TEXT,
-        pause INT DEFAULT 0,
-        created TEXT
-    );
-    CREATE TABLE IF NOT EXISTS approvals(
-        id TEXT PRIMARY KEY,
-        user TEXT,
-        wf TEXT,
-        payload TEXT,
-        status TEXT,
-        created TEXT
-    );
-    CREATE TABLE IF NOT EXISTS audit(
-        id INTEGER PRIMARY KEY,
-        user TEXT,
-        wf TEXT,
-        ts TEXT,
-        agent TEXT,
-        tool TEXT,
-        status TEXT,
-        detail TEXT
-    );
-    CREATE TABLE IF NOT EXISTS applications(
-        id TEXT PRIMARY KEY,
-        user TEXT,
-        wf TEXT,
-        company TEXT,
-        role TEXT,
-        eligibility TEXT,
-        deadline TEXT,
-        salary TEXT,
-        skills TEXT,
-        priority TEXT,
-        status TEXT,
-        progress INT DEFAULT 0,
-        updated TEXT
-    );
-    CREATE TABLE IF NOT EXISTS tasks(
-        id TEXT PRIMARY KEY,
-        user TEXT,
-        wf TEXT,
-        title TEXT,
-        tool TEXT,
-        status TEXT,
-        result TEXT,
-        created TEXT,
-        updated TEXT
-    );
-    CREATE TABLE IF NOT EXISTS memories(
-        id TEXT PRIMARY KEY,
-        user TEXT,
-        kind TEXT,
-        key TEXT,
-        value TEXT,
-        source_wf TEXT,
-        created TEXT,
-        updated TEXT
-    );
-    CREATE TABLE IF NOT EXISTS feedback(
-        id TEXT PRIMARY KEY,
-        user TEXT,
-        wf TEXT,
-        rating INT,
-        category TEXT,
-        comment TEXT,
-        learned_rule TEXT,
-        created TEXT
-    );
-    """)
     return conn
 
 
@@ -119,18 +42,32 @@ def now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def log(user: str, wf: str, agent: str, tool: str, status: str, detail: object = "") -> None:
+def log(
+    user: str,
+    wf: str,
+    agent: str,
+    tool: str,
+    status: str,
+    detail: object = "",
+    execution_id: str = "",
+    action_name: str = "",
+    permission_decision: str = "allowed",
+) -> None:
     try:
         serialized = json.dumps(detail, default=str)[:4000]
     except Exception:
         serialized = str(detail)[:4000]
     q(
-        "INSERT INTO audit(user,wf,ts,agent,tool,status,detail) VALUES(?,?,?,?,?,?,?)",
+        """INSERT INTO audit(user,wf,execution_id,ts,agent,action_name,tool,permission_decision,status,detail)
+           VALUES(?,?,?,?,?,?,?,?,?,?)""",
         user,
         wf,
+        execution_id,
         now(),
         agent,
+        action_name or tool,
         tool,
+        permission_decision,
         status,
         serialized,
     )

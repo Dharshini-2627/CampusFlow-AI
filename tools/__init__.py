@@ -1,5 +1,4 @@
 import csv
-import json
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -73,12 +72,18 @@ def tracker_tool(u: str, wf: str, s: dict[str, Any]) -> str:
     with path.open("w", newline="", encoding="utf-8") as f:
         csv.writer(f).writerows(rows)
 
+    status_map = {
+        "apply": "Ready to Apply",
+        "verify": "Eligibility Pending",
+        "skip": "Not Eligible",
+        "closed": "Withdrawn",
+        "duplicate": "Discovered",
+    }
     progress_map = {"apply": 50, "verify": 35, "skip": 100, "closed": 100, "duplicate": 100}
-    progress = progress_map.get(route, 25)
     q(
         """INSERT OR REPLACE INTO applications
-           (id,user,wf,company,role,eligibility,deadline,salary,skills,priority,status,progress,updated)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           (id,user,wf,company,role,eligibility,deadline,salary,skills,priority,status,progress,notes,apply_link,contact_email,updated)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         wf,
         u,
         wf,
@@ -89,8 +94,11 @@ def tracker_tool(u: str, wf: str, s: dict[str, Any]) -> str:
         val(n, "salary"),
         val(n, "skills"),
         prio,
-        route,
-        progress,
+        status_map.get(route, "Discovered"),
+        progress_map.get(route, 25),
+        "",
+        val(n, "link"),
+        val(n, "email"),
         now(),
     )
     return path.name
@@ -99,7 +107,11 @@ def tracker_tool(u: str, wf: str, s: dict[str, Any]) -> str:
 def checklist_tool(u: str, wf: str, s: dict[str, Any]) -> str:
     wf_dir = SafetyCheckpoint.validate_workspace_path(u, wf)
     docs = val(s["notice"], "documents")
-    items = [d.strip() for d in docs.split(",") if d.strip()] if docs != "unknown" else ["Confirm required documents with placement cell"]
+    items = (
+        [d.strip() for d in docs.split(",") if d.strip()]
+        if docs != "unknown"
+        else ["Confirm required documents with placement cell"]
+    )
     missing_skills = s.get("decision", {}).get("missing_skills", [])
     lines = [
         f"# Application Checklist: {val(s['notice'], 'company')} — {val(s['notice'], 'role')}",
@@ -179,8 +191,9 @@ def draft_tool(u: str, wf: str, s: dict[str, Any]) -> str:
             f"CGPA: {p.get('cgpa', 'N/A')}",
             f"Active Backlogs: {p.get('backlogs', 'N/A')}",
         ]
-        if p.get("skills"):
-            body_lines.append(f"Skills: {', '.join(p['skills'])}")
+        skills = list(p.get("skills") or []) + list(p.get("technical_skills") or []) + list(p.get("programming_languages") or [])
+        if skills:
+            body_lines.append(f"Skills: {', '.join(dict.fromkeys(skills))}")
 
     if portfolio:
         body_lines.append(f"Portfolio / GitHub: {portfolio}")
@@ -209,6 +222,7 @@ def report_tool(u: str, wf: str, s: dict[str, Any]) -> str:
         "",
         f"**Company:** {val(n, 'company')}",
         f"**Role:** {val(n, 'role')}",
+        f"**Category:** {s.get('category', 'placement_notice')}",
         f"**Route:** {s.get('route', 'unknown')} | **Priority:** {s.get('priority', 'normal')}",
         f"**Eligibility Verdict:** {dec.get('verdict', 'unknown')}",
         "",
