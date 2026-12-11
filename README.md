@@ -1,40 +1,41 @@
-# CampusFlow AI: notice-to-action agent (Track 1: Autopilot)
+# CampusFlow AI — Autonomous College Notice-to-Action Agent (Track 1: Autopilot)
 
-## Run
-    python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-    pip install -r requirements.txt
-    uvicorn app:app --port 8000      # UI: http://localhost:8000  API docs: /docs
-    python -m pytest -q
+CampusFlow AI is an autonomous AI agent platform that transforms unstructured college placement notices and circulars (PDF, DOCX, TXT) into verified eligibility decisions, multi-step execution plans, generated artifacts, persistent memory, and human-approved actions.
 
-## Problem
-Students read each placement notice, check eligibility, note the deadline, list documents and write an email by hand.
+## Quick Start
 
-## Architecture
-Upload (PDF/DOCX/TXT) -> Shield -> Extract -> Eligibility -> Plan/route -> Allowlisted tools -> Verify -> SQLite memory + audit -> Human approval.
-- `agent.py`: loop, tools, persistence. `app.py`: API. `static/index.html`: UI.
-- Tables: profiles, workflows (state, tasks), approvals, audit.
-- State is saved after each step; interrupted runs resume on restart. File errors are retried 3 times.
-- Routing: eligible -> apply; unclear -> ask placement cell; ineligible, expired or duplicate -> no email.
-- Every extracted value carries its source line; without one it is `unknown`.
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app:app --port 8000
+```
 
-## Safety
-Instruction-like lines are removed and logged; document text cannot choose tools or approve anything; files stay in `workspace/`; email needs approval and is only written to a local `.eml` outbox.
+- **Web Dashboard**: http://localhost:8000/
+- **OpenAPI Docs**: http://localhost:8000/docs
+- **Run Tests**: `python -m pytest -v`
 
-## Evidence
-Six automated tests in `test_app.py`. Run them and paste your output into the submission.
+## Autonomous 7-Stage Execution Loop
 
-## Demo (under 3 minutes)
-1. Save a synthetic profile (B.Tech, CSE, CGPA 8, 0 backlogs).
-2. Upload `samples/notice.pdf`; show evidence, eligibility and plan.
-3. Open the checklist and ICS file; point out the rejected injection line in `/api/audit`.
-4. Approve the email; show audit log and analytics.
-5. Set CGPA to 6 under a new notice to show different routing.
+Every uploaded notice runs through a persisted, resumable 7-stage loop:
 
-## Limitations
-- `X-User` header separates data but is not authentication. Local use only.
-- Rule extraction needs `Label: value` lines; no OCR. Injection filter is pattern-based and can be bypassed.
-- No real email sending or calendar sync. Time saved is an estimate.
-- Not built: React/TypeScript dashboard and its separate pages, charts, SQLAlchemy, user feedback.
+`OBSERVE` → `ANALYZE` → `PLAN` → `VALIDATE` → `EXECUTE` → `VERIFY` → `REMEMBER`
 
-## Credits
-FastAPI, Pydantic, Uvicorn, PyMuPDF (AGPL), python-docx, HTTPX, pytest. Built with AI assistance (Claude).
+1. **OBSERVE**: Reads PDF/DOCX/TXT and strips prompt-injection lines via `SafetyCheckpoint`.
+2. **ANALYZE**: Extracts structured fields with source-line evidence (never hallucinating unknowns), detects conflicting values, and loads profile + learned memory.
+3. **PLAN**: Compares profile against notice criteria, checks duplicates, assigns priority/route, and builds a multi-step tool plan.
+4. **VALIDATE**: Runs centralized `SafetyCheckpoint` permission, user authorization, and workspace isolation checks.
+5. **EXECUTE**: Runs allowlisted tools (`tracker`, `checklist`, `calendar`, `draft`, `report`) with 3x retry on transient `OSError`.
+6. **VERIFY**: Confirms generated artifacts exist on disk and database records (`applications`, `tasks`) are synced.
+7. **REMEMBER**: Persists workflow outcomes in `memories` and gates outbound email behind human approval (`waiting_approval`).
+
+## Project Structure
+
+- `app.py` — FastAPI server, static file serving, and REST API endpoints.
+- `agent.py` — 7-stage autonomous execution loop, extraction, eligibility, planning, and approval decisioning.
+- `safety.py` — Centralized `SafetyCheckpoint` (injection filter, redaction, allowlist, path isolation).
+- `tools.py` — Modular tool implementations (`tracker`, `checklist`, `calendar`, `draft`, `report`, memory helpers).
+- `db.py` — SQLite WAL persistence (`profiles`, `workflows`, `approvals`, `audit`, `applications`, `tasks`, `memories`, `feedback`).
+- `static/` — Enterprise 8-page white/navy SaaS UI (`index.html`, `styles.css`, `types.d.ts`, `js/api.js`, `js/charts.js`, `js/app.js`).
+- `test_app.py` — 12 automated pytest integration and safety tests.
