@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CampusFlow AI</title>
+<style>body{font:15px/1.5 system-ui;margin:0;background:#f7f8fc;color:#14213d}header{background:#14213d;color:#fff;padding:16px 24px}main{max-width:860px;margin:auto;padding:16px}section{background:#fff;border:1px solid #dde1ef;border-radius:8px;padding:16px;margin-bottom:12px}h2{font-size:17px;margin:0 0 8px}input{margin:3px;padding:6px}button{background:#5146d9;color:#fff;border:0;border-radius:5px;padding:7px 12px;margin:3px;cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font-size:12px}</style>
+<header><b>CampusFlow AI</b>: from college notice to finished action</header><main>
+<section><h2>Your profile</h2><input id="name" placeholder="Name"><input id="degree" placeholder="Degree"><input id="department" placeholder="Department"><input id="cgpa" placeholder="CGPA"><input id="backlogs" placeholder="Backlogs"><input id="skills" placeholder="Skills, comma separated"><button onclick="saveP()">Save profile</button></section>
+<section><h2>Process a notice</h2><input type="file" id="file"><button onclick="up()">Run agent</button><button onclick="ctl('pause')">Pause</button><button onclick="ctl('resume')">Resume</button><div id="links"></div><pre id="run">No run yet. Save your profile, then upload a notice.</pre></section>
+<section><h2>Waiting for your approval</h2><div id="ap"></div></section>
+<section><h2>Results</h2><pre id="stats"></pre></section>
+<section><h2>Audit log</h2><pre id="log"></pre></section></main>
+<script>
+let wf;const $=i=>document.getElementById(i);
+async function api(u,o){const r=await fetch('/api/'+u,o),j=await r.json();if(!r.ok){alert(JSON.stringify(j.detail));throw Error()}return j}
+async function saveP(){const p={};for(const k of['name','degree','department'])p[k]=$(k).value;p.cgpa=$('cgpa').value||null;p.backlogs=$('backlogs').value||null;p.skills=$('skills').value.split(',').map(s=>s.trim()).filter(Boolean);await api('profile',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});alert('Profile saved')}
+async function up(){const f=new FormData();if(!$('file').files[0])return alert('Choose a file');f.append('file',$('file').files[0]);wf=(await api('documents',{method:'POST',body:f})).id}
+async function ctl(a){if(wf)await api(`workflows/${wf}/${a}`,{method:'POST'})}
+async function tick(){if(wf){const w=await api('workflows/'+wf),s=w.state;delete s.text;$('run').textContent=JSON.stringify({status:w.status,...s},null,2);$('links').replaceChildren(...(s.tasks||[]).filter(t=>t.result&&!t.result.startsWith('skipped')).map(t=>{const a=document.createElement('a');a.href=`/api/files/${wf}/${t.result}`;a.textContent=t.result+' ';return a}))}
+const list=await api('approvals');$('ap').replaceChildren(...list.map(x=>{const d=document.createElement('div'),e=JSON.parse(x.payload),p=document.createElement('pre');p.textContent=`To: ${e.to}\nSubject: ${e.subject}\n\n${e.body}`;d.append(p);for(const[l,v]of[['Approve (save to outbox)',true],['Reject',false]]){const b=document.createElement('button');b.textContent=l;b.onclick=()=>api(`approvals/${x.id}?approve=${v}`,{method:'POST'}).then(tick);d.append(b)}return d}));if(!list.length)$('ap').textContent='Nothing waiting.';
+$('stats').textContent=JSON.stringify(await api('analytics'),null,2);$('log').textContent=(await api('audit')).slice(-40).map(r=>`${r.ts} ${r.wf} ${r.agent}.${r.tool} ${r.status}`).join('\n')}
+tick();setInterval(tick,2000)
+</script>
