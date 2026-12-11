@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download, Eye, FileUp, Pause, Play, RotateCcw, Search, ShieldAlert, Trash2, UserCheck, XCircle } from 'lucide-react';
 import { api } from '../api/client';
 import { DocumentItem, Profile, Workflow } from '../types';
@@ -22,6 +22,8 @@ export function WorkspacePage({
   const [previewText, setPreviewText] = useState<{ title: string; text: string } | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [profileModal, setProfileModal] = useState(false);
   const [profileDraft, setProfileDraft] = useState<Partial<Profile>>({});
 
@@ -47,14 +49,15 @@ export function WorkspacePage({
     return () => clearInterval(timer);
   }, [activeWfId, search]);
 
-  const handleFiles = async (fileList: FileList | null) => {
-    if (!fileList || !fileList.length) return;
+  const handleFiles = async (files: File[]) => {
+    if (!files.length) return;
+    setSelectedFiles(files.map((f) => f.name));
     setUploading(true);
     setWf(null);
     try {
       const fd = new FormData();
-      if (fileList.length === 1) {
-        fd.append('file', fileList[0]);
+      if (files.length === 1) {
+        fd.append('file', files[0]);
         const res = await api<{ id: string; duplicate_of?: string }>('documents', { method: 'POST', body: fd });
         onSelectWf(res.id);
         await loadData(res.id);
@@ -63,7 +66,7 @@ export function WorkspacePage({
           'success'
         );
       } else {
-        Array.from(fileList).forEach((f) => fd.append('files', f));
+        files.forEach((f) => fd.append('files', f));
         const res = await api<{ uploaded: Array<{ id: string }> }>('documents/batch', { method: 'POST', body: fd });
         if (res.uploaded[0]) {
           onSelectWf(res.uploaded[0].id);
@@ -161,21 +164,54 @@ export function WorkspacePage({
           </div>
         </div>
 
-        <label
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => fileInputRef.current?.click()}
+          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && fileInputRef.current?.click()}
           onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
           onDragLeave={() => setDragging(false)}
-          onDrop={(e) => { e.preventDefault(); setDragging(false); handleFiles(e.dataTransfer.files); }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            handleFiles(Array.from(e.dataTransfer.files || []));
+          }}
           className={`block border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition-all ${
             dragging ? 'border-blue-600 bg-blue-50/70' : 'border-slate-300 bg-slate-50 hover:border-blue-400'
           }`}
         >
           <FileUp className="w-7 h-7 text-blue-600 mx-auto mb-2" />
           <div className="text-sm font-semibold text-slate-800">
-            {uploading ? 'Uploading & starting autonomous pipeline...' : 'Drag & drop notices here, or click to browse'}
+            {uploading
+              ? `Uploading ${selectedFiles.join(', ')} & starting autonomous pipeline...`
+              : selectedFiles.length
+              ? `Last selected: ${selectedFiles.join(', ')} — click or drop to upload another`
+              : 'Drag & drop notices here, or click to browse'}
           </div>
           <div className="text-xs text-slate-500 mt-1">Untrusted document content is sanitized by SafetyCheckpoint before extraction</div>
-          <input type="file" multiple accept=".pdf,.docx,.txt" className="hidden" onChange={(e) => handleFiles(e.target.files)} />
-        </label>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              fileInputRef.current?.click();
+            }}
+            className="mt-3 px-4 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-violet-600 text-white text-xs font-semibold"
+          >
+            Choose File(s)
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".pdf,.docx,.txt"
+            className="sr-only"
+            onChange={(e) => {
+              const picked = Array.from(e.target.files || []);
+              e.target.value = '';
+              handleFiles(picked);
+            }}
+          />
+        </div>
       </Card>
 
       {wf && (
